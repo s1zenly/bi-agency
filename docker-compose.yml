@@ -12,7 +12,6 @@ services:
       MINIO_SERVER_URL: "http://localhost:9000"
     volumes:
       - ./minio-data:/data
-      - ./minio-config:/root/.minio
     command: server /data --console-address ":9001"
     restart: unless-stopped
     healthcheck:
@@ -48,8 +47,6 @@ services:
       POSTGRES_PASSWORD: hive
     ports:
       - "5432:5432"
-    volumes:
-      - ./postgres-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U hive -d metastore"]
       interval: 5s
@@ -86,9 +83,27 @@ services:
     ports:
       - "8080:8080"
     volumes:
+      - ./trino/etc:/etc/trino:ro
       - ./trino/catalog:/etc/trino/catalog
     depends_on:
       - iceberg-rest
       - hive-metastore
       - minio
+    restart: unless-stopped
+  
+  trino-worker:
+    image: trinodb/trino:latest
+    container_name: trino-worker
+    depends_on:
+      - trino
+    environment:
+      NODE_ENVIRONMENT: docker
+    volumes:
+      - ./trino/catalog:/etc/trino/catalog
+    command: >
+      /usr/lib/trino/bin/launcher run
+      --etc-dir /etc/trino
+      -Dnode.id=trino-worker-1
+      -Dcoordinator=false
+      -Ddiscovery.uri=http://trino:8080
     restart: unless-stopped

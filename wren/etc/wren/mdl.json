@@ -1,0 +1,8 @@
+{
+  "dataSource": "iceberg",
+  "catalog": "iceberg",
+  "schema": "taxi",
+  "sampleDataFolder": "/tmp",
+  "models": [],
+  "relationships": []
+}

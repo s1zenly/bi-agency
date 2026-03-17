@@ -7,6 +7,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+export SPARK_SUBMIT_OPTS="-Djavax.security.auth.useSubjectCredsOnly=false"
 export RUN_LOCAL="${RUN_LOCAL:-1}"
 export MINIO_ENDPOINT="${MINIO_ENDPOINT:-http://localhost:9000}"
 export ICEBERG_URI="${ICEBERG_URI:-http://localhost:8181/}"
@@ -14,9 +15,9 @@ export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-admin}"
 export AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-admin123456}"
 export AWS_REGION="${AWS_REGION:-us-east-1}"
 
-ICEBERG_PACKAGE="org.apache.iceberg:iceberg-spark-runtime-4.0_2.13:1.10.0"
-ICEBERG_AWS_PACKAGE="org.apache.iceberg:iceberg-aws-bundle:1.10.0"
+ICEBERG_PACKAGE="org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.4.3"
 HADOOP_AWS_PACKAGE="org.apache.hadoop:hadoop-aws:3.3.4"
+ICEBERG_AWS_PACKAGE="org.apache.iceberg:iceberg-aws-bundle:1.4.0"   # для Iceberg 3.5
 
 echo "Построение витрин Iceberg (nyc.marts)..."
 spark-submit \
@@ -27,5 +28,7 @@ spark-submit \
   --conf "spark.hadoop.fs.s3a.threads.keepalivetime=60" \
   --conf "spark.hadoop.fs.s3a.multipart.purge.age=86400" \
   --conf "spark.hadoop.fs.s3a.aws.credentials.provider=org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider" \
-  build_marts.py
+  build_marts.py \
+  --conf "spark.driver.extraJavaOptions=-Djavax.security.auth.useSubjectCredsOnly=false" \
+  --conf "spark.executor.extraJavaOptions=-Djavax.security.auth.useSubjectCredsOnly=false" \
 echo "Готово."
