@@ -111,5 +111,5 @@ SELECT * FROM iceberg.marts.hourly_metrics WHERE hour_of_day = 18 ORDER BY trip_
 
 ```sql
 USE iceberg.nyc.taxi;
-SELECT COUNT(*) FROM yellow_trips_all;
+SELECT COUNT(*) FROM trips_all_v3;
 ```

@@ -15,4 +15,6 @@ venv/
 # IDE
 .idea/
 .cursor/
-**/.DS_Store
+.DS_Store
+
+key.txt

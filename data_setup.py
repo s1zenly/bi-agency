@@ -41,21 +41,40 @@ DOWNLOAD_CONFIG = {
     'temp_dir': '/tmp/nyc_taxi_2025',
     'max_workers': 3,  # Количество параллельных загрузок
     'timeout': 300,  # Таймаут в секундах
-    'retry_attempts': 3  # Количество попыток при ошибке
+    'retry_attempts': 3,  # Количество попыток при ошибке
+    'year': [2024], # Год(а) загрузки
+    'months': [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], # Месяцы загрузки
+    'taxi_types': ['yellow', 'green'], # Типы такси
+    'format': 'parquet', # Формат файлов
+    'type': 1 # 1 Загрущка за указанный диапазон дат, 2 - проверка доступности данных за указанный диапазон дат
 }
 
 # Типы такси для загрузки
 TAXI_TYPES = {
     'yellow': 'yellow_tripdata',
-    'green': 'green_tripdata',
-    'fhv': 'fhv_tripdata',
-    'fhvhv': 'fhvhv_tripdata'
+    'green': 'green_tripdata'
 }
+
+RAW_PREFIX = "raw"
+
+
+def get_config_years():
+    """Нормализует значение year из конфигурации в список лет."""
+    years = DOWNLOAD_CONFIG.get('year', [2025])
+    if isinstance(years, int):
+        return [years]
+    return list(years)
+
+
+def build_minio_object_path(taxi_type, year, month, filename):
+    """Единообразная сборка пути объекта в MinIO"""
+    return f"{RAW_PREFIX}/{taxi_type}/year={year}/month={month:02d}/{filename}"
 
 class NYCTaxiDownloader2025:
     def __init__(self):
-        """Инициализация загрузчика"""
-        # Создаем временную директорию
+        #Инициализация загрузчика
+
+        # Создание временной директории
         os.makedirs(DOWNLOAD_CONFIG['temp_dir'], exist_ok=True)
         
         # Инициализируем MinIO клиент
@@ -66,7 +85,7 @@ class NYCTaxiDownloader2025:
             secure=MINIO_CONFIG['secure']
         )
         
-        # Создаем bucket если не существует
+        # Создание bucket если не существует
         self._ensure_bucket_exists()
         
         # Статистика загрузки
@@ -82,22 +101,8 @@ class NYCTaxiDownloader2025:
         try:
             if not self.minio_client.bucket_exists(MINIO_CONFIG['bucket_name']):
                 self.minio_client.make_bucket(MINIO_CONFIG['bucket_name'])
-                logger.info(f"✅ Создан bucket: {MINIO_CONFIG['bucket_name']}")
-                
-                # Устанавливаем политику для публичного чтения (опционально)
-                policy = {
-                    "Version": "2012-10-17",
-                    "Statement": [
-                        {
-                            "Effect": "Allow",
-                            "Principal": {"AWS": "*"},
-                            "Action": ["s3:GetObject"],
-                            "Resource": [f"arn:aws:s3:::{MINIO_CONFIG['bucket_name']}/*"]
-                        }
-                    ]
-                }
-                # Раскомментируйте следующую строку если нужен публичный доступ
-                # self.minio_client.set_bucket_policy(MINIO_CONFIG['bucket_name'], policy)
+                logger.info(f"✅ Создан bucket: {MINIO_CONFIG['bucket_name']}")            
+    
             else:
                 logger.info(f"✅ Bucket уже существует: {MINIO_CONFIG['bucket_name']}")
         except S3Error as e:
@@ -113,7 +118,7 @@ class NYCTaxiDownloader2025:
             response = requests.head(url, timeout=10)
             if response.status_code == 200:
                 content_length = response.headers.get('content-length')
-                size_mb = int(content_length) / (1024 * 1024) if content_length else 0
+                size_mb = int(content_length) if content_length else 0
                 return True, size_mb, filename
             elif response.status_code == 404:
                 return False, 0, filename
@@ -125,7 +130,7 @@ class NYCTaxiDownloader2025:
             return False, 0, filename
     
     def download_file(self, url, local_path, filename):
-        """Скачивание файла с прогресс-баром и retry механизмом"""
+        """Скачивание файла и retry"""
         for attempt in range(DOWNLOAD_CONFIG['retry_attempts']):
             try:
                 response = requests.get(url, stream=True, timeout=DOWNLOAD_CONFIG['timeout'])
@@ -133,6 +138,7 @@ class NYCTaxiDownloader2025:
                 
                 total_size = int(response.headers.get('content-length', 0))
                 
+                # Прогресс-бар 
                 with open(local_path, 'wb') as f:
                     with tqdm(
                         total=total_size,
@@ -151,8 +157,8 @@ class NYCTaxiDownloader2025:
             except Exception as e:
                 logger.warning(f"⚠️ Попытка {attempt + 1} для {filename} не удалась: {e}")
                 if attempt < DOWNLOAD_CONFIG['retry_attempts'] - 1:
-                    wait_time = 2 ** attempt  # Экспоненциальная задержка
-                    logger.info(f"⏳ Ожидание {wait_time} секунд перед следующей попыткой...")
+                    wait_time = 2 ** attempt 
+                    logger.info(f"Ожидание {wait_time} секунд перед следующей попыткой...")
                     time.sleep(wait_time)
                 else:
                     logger.error(f"❌ Не удалось скачать {filename} после {DOWNLOAD_CONFIG['retry_attempts']} попыток")
@@ -174,31 +180,31 @@ class NYCTaxiDownloader2025:
     
     def process_month(self, year, month, taxi_type, format='parquet'):
         """Обработка одного месяца"""
-        # Проверяем существование файла
+        # Проверка существования файла на сервере
         exists, size_mb, filename = self.check_file_exists(year, month, taxi_type, format)
         
         if not exists:
-            logger.warning(f"⚠️ Файл {filename} не найден (возможно еще не доступен)")
+            logger.warning(f"⚠️ Файл {filename} не найден")
             self.stats['skipped'] += 1
             return False
         
-        # Формируем пути
+        # Формирование путей
         url = f"{DOWNLOAD_CONFIG['base_url']}/{filename}"
         local_path = os.path.join(DOWNLOAD_CONFIG['temp_dir'], filename)
-        minio_path = f"raw/{taxi_type}/year={year}/month={month:02d}/{filename}"
+        minio_path = build_minio_object_path(taxi_type, year, month, filename)
         
-        # Проверяем, может файл уже загружен в MinIO
+        # Проверка существования файла в MinIO
         try:
             self.minio_client.stat_object(MINIO_CONFIG['bucket_name'], minio_path)
-            logger.info(f"⏭️ Файл {filename} уже существует в MinIO, пропускаем")
+            logger.info(f"Файл {filename} уже существует в MinIO, пропускаем")
             self.stats['skipped'] += 1
             return True
         except S3Error:
             pass  # Файла нет в MinIO, продолжаем
         
-        logger.info(f"📥 Загрузка {filename} (размер: {size_mb:.2f} MB)")
+        logger.info(f"Загрузка {filename} (размер: {size_mb:.2f} MB)")
         
-        # Скачиваем файл
+        # Скачивание файл
         success, file_size = self.download_file(url, local_path, filename)
         
         if success:
@@ -218,93 +224,93 @@ class NYCTaxiDownloader2025:
             logger.error(f"❌ Ошибка скачивания {filename}")
             self.stats['failed'] += 1
         
-        # Очищаем временные файлы в случае ошибки
+        # Очищстка временных файлов в случае ошибки
         if os.path.exists(local_path):
             os.remove(local_path)
         
         return False
     
-    def download_year(self, year, months=None, taxi_types=None, format='parquet'):
-        """
-        Загрузка данных NYC Taxi за указанный год в MinIO (AS IS).
-        
-        Args:
-            year: год (например 2024 или 2025)
-            months: список месяцев (1-12), если None — все месяцы
-            taxi_types: список типов такси, если None — все типы
-            format: формат файлов (parquet или csv)
-        """
+    def download_year(self):
+        """Загрузка данных NYC Taxi за год, указанный в DOWNLOAD_CONFIG, в MinIO (AS IS)"""
+
+        years = get_config_years()
+        # Определяем месяцы
+        months = DOWNLOAD_CONFIG.get('months')
         if months is None:
             months = list(range(1, 13))
-        elif hasattr(months, '__iter__') and not isinstance(months, (list, tuple)):
+        else:
             months = list(months)
-        
+        # Определяем типы такси
+        taxi_types = DOWNLOAD_CONFIG.get('taxi_types')
         if taxi_types is None:
             taxi_types = list(TAXI_TYPES.keys())
-        
-        logger.info(f"🚕 Начало загрузки данных NYC Taxi за {year} год")
-        logger.info(f"📅 Месяцы: {months}")
-        logger.info(f"🚖 Типы такси: {taxi_types}")
-        logger.info(f"📊 Формат: {format}")
-        logger.info(f"🔄 Максимально параллельных загрузок: {DOWNLOAD_CONFIG['max_workers']}")
+        else:
+            taxi_types = list(taxi_types)
+        # Формат файлов
+        file_format = DOWNLOAD_CONFIG.get('format', 'parquet')
+
+        logger.info(f"Начало загрузки данных NYC Taxi за годы: {years}")
+        logger.info(f"Месяцы: {months}")
+        logger.info(f"Типы такси: {taxi_types}")
+        logger.info(f"Формат: {file_format}")
+        logger.info(f"Максимально параллельных загрузок: {DOWNLOAD_CONFIG['max_workers']}")
         logger.info("=" * 60)
-        
+
         tasks = []
-        for taxi_type in taxi_types:
-            for month in months:
-                tasks.append((year, month, taxi_type, format))
-        
+        for year in years:
+            for taxi_type in taxi_types:
+                for month in months:
+                    tasks.append((year, month, taxi_type, file_format))
+
         total_tasks = len(tasks)
-        logger.info(f"📋 Всего задач: {total_tasks}")
-        
+        logger.info(f"Всего задач: {total_tasks}")
+
         with ThreadPoolExecutor(max_workers=DOWNLOAD_CONFIG['max_workers']) as executor:
             futures = [executor.submit(self.process_month, *task) for task in tasks]
             completed = 0
             for future in as_completed(futures):
                 completed += 1
                 if completed % 5 == 0 or completed == total_tasks:
-                    logger.info(f"📊 Прогресс: {completed}/{total_tasks} задач обработано")
-        
+                    logger.info(f"Прогресс: {completed}/{total_tasks} задач обработано")
+
         self.print_statistics()
-        self.save_statistics(year)
-    
-    def download_year_2025(self, months=None, taxi_types=None, format='parquet'):
-        """Загрузка данных за 2025 год (удобная обёртка)."""
-        self.download_year(2025, months=months, taxi_types=taxi_types, format=format)
+        self.save_statistics(years)
+
     
     def print_statistics(self):
         """Вывод статистики загрузки"""
         logger.info("=" * 60)
-        logger.info("📊 СТАТИСТИКА ЗАГРУЗКИ")
+        logger.info("СТАТИСТИКА ЗАГРУЗКИ")
         logger.info("=" * 60)
         logger.info(f"✅ Успешно загружено: {self.stats['successful']}")
         logger.info(f"❌ Ошибок: {self.stats['failed']}")
-        logger.info(f"⏭️ Пропущено: {self.stats['skipped']}")
-        logger.info(f"💾 Всего загружено: {self.stats['total_size_mb']:.2f} MB")
+        logger.info(f"Пропущено: {self.stats['skipped']}")
+        logger.info(f"Всего загружено: {self.stats['total_size_mb']:.2f} MB")
         
         if self.stats['successful'] > 0:
             avg_size = self.stats['total_size_mb'] / self.stats['successful']
-            logger.info(f"📏 Средний размер файла: {avg_size:.2f} MB")
+            logger.info(f"Средний размер файла: {avg_size:.2f} MB")
         
         logger.info("=" * 60)
     
-    def save_statistics(self, year=None):
-        """Сохранение статистики в файл. year — год загрузки (для отчёта)."""
+    def save_statistics(self, years=None):
+        """Сохранение статистики в файл. years — годы загрузки (для отчёта)."""
         import json
-        year = year or 2025
-        stats_file = f'nyc_taxi_{year}_stats_{datetime.now().strftime("%Y%m%d_%H%M%S")}.json'
+        years = years or [2025]
+        years_label = "_".join(str(y) for y in years)
+        stats_file = f'nyc_taxi_{years_label}_stats_{datetime.now().strftime("%Y%m%d_%H%M%S")}.json'
         stats = {
             'timestamp': datetime.now().isoformat(),
             'config': {
                 'minio_bucket': MINIO_CONFIG['bucket_name'],
-                'year': year,
+                'years': years,
                 'max_workers': DOWNLOAD_CONFIG['max_workers']
             },
             'results': self.stats
         }
         with open(stats_file, 'w') as f:
             json.dump(stats, f, indent=2)
-        logger.info(f"📁 Статистика сохранена в {stats_file}")
+        logger.info(f"Статистика сохранена в {stats_file}")
     
     def list_downloaded_files(self):
         """Список загруженных файлов в MinIO"""
@@ -316,9 +322,9 @@ class NYCTaxiDownloader2025:
             ))
             
             if objects:
-                logger.info(f"\n📁 Файлы в MinIO (bucket: {MINIO_CONFIG['bucket_name']}):")
+                logger.info(f"\nФайлы в MinIO (bucket: {MINIO_CONFIG['bucket_name']}):")
                 
-                # Группируем по типу такси
+                # Группировка по типу такси
                 files_by_type = {}
                 for obj in objects:
                     parts = obj.object_name.split('/')
@@ -337,105 +343,79 @@ class NYCTaxiDownloader2025:
                         logger.info(f"  - {f['name']} ({f['size_mb']:.2f} MB)")
                 
                 total_size = sum(obj.size for obj in objects) / (1024 * 1024 * 1024)
-                logger.info(f"\n💾 Общий размер: {total_size:.2f} GB")
-                logger.info(f"📊 Всего файлов: {len(objects)}")
+                logger.info(f"\nОбщий размер: {total_size:.2f} GB")
+                logger.info(f"Всего файлов: {len(objects)}")
             else:
-                logger.info("📭 Нет файлов в bucket")
+                logger.info("Нет файлов в bucket")
                 
         except Exception as e:
             logger.error(f"Ошибка при получении списка файлов: {e}")
 
-def check_data_availability(year=2025, test_months=None, test_types=None):
-    """Проверка доступности данных за указанный год."""
-    if test_months is None:
-        test_months = [1, 2, 3]
-    if test_types is None:
-        test_types = ['yellow', 'green']
-    logger.info(f"🔍 Проверка доступности данных за {year} год...")
+def check_data_availability():
+    """Проверка доступности данных"""
+    years = get_config_years()
+    test_months = DOWNLOAD_CONFIG.get('months', [1, 2, 3])
+    test_types = DOWNLOAD_CONFIG.get('taxi_types', ['yellow', 'green'])
+    logger.info(f"🔍 Проверка доступности данных за годы: {years}...")
     downloader = NYCTaxiDownloader2025()
     available_data = []
-    for taxi_type in test_types:
-        for month in test_months:
-            exists, size_mb, filename = downloader.check_file_exists(year, month, taxi_type)
-            if exists:
-                available_data.append({
-                    'filename': filename,
-                    'size_mb': size_mb,
-                    'month': month,
-                    'type': taxi_type
-                })
-                logger.info(f"✅ Доступен: {filename} ({size_mb:.2f} MB)")
-            else:
-                logger.info(f"❌ Не доступен: {filename}")
+    for year in years:
+        for taxi_type in test_types:
+            for month in test_months:
+                exists, size_mb, filename = downloader.check_file_exists(year, month, taxi_type)
+                if exists:
+                    available_data.append({
+                        'filename': filename,
+                        'size_mb': size_mb,
+                        'month': month,
+                        'year': year,
+                        'type': taxi_type
+                    })
+                    logger.info(f"✅ Доступен: {filename} ({size_mb:.2f} MB)")
+                else:
+                    logger.info(f"❌ Не доступен: {filename}")
     return available_data
 
-def interactive_menu():
-    """Интерактивное меню"""
+def run_from_config():
+    """Выполнение загрузки"""
     downloader = NYCTaxiDownloader2025()
-    while True:
-        print("\n" + "="*50)
-        print("🚕 NYC TAXI DATA DOWNLOADER → MinIO (S3 AS IS)")
-        print("="*50)
-        print("1. Проверить доступность данных за 2025")
-        print("2. Проверить доступность данных за 2024 (для объёма >1 ГБ)")
-        print("3. Загрузить все доступные данные за 2025")
-        print("4. Загрузить данные за 2024 год (yellow, ~1.5 ГБ, для >1 ГБ)")
-        print("5. Загрузить за конкретный год/месяцы/тип такси")
-        print("6. Показать загруженные файлы")
-        print("7. Выход")
-        print("="*50)
-        choice = input("\nВыберите действие (1-7): ").strip()
-        if choice == '1':
-            available = check_data_availability(2025)
-            if not available:
-                print("\n❌ Данные за 2025 год пока не доступны")
-        elif choice == '2':
-            available = check_data_availability(2024, test_months=[1, 6, 12], test_types=['yellow'])
-            if available:
-                print("\n💡 Данные за 2024 доступны. Выберите пункт 4 для загрузки >1 ГБ.")
-        elif choice == '3':
-            confirm = input("Загрузить все доступные данные за 2025? (y/n): ")
-            if confirm.lower() == 'y':
-                downloader.download_year_2025()
-        elif choice == '4':
-            print("Загрузка yellow taxi за 2024 (~1.5 ГБ) для выполнения требования >1 ГБ.")
-            confirm = input("Продолжить? (y/n): ")
-            if confirm.lower() == 'y':
-                downloader.download_year(2024, taxi_types=['yellow'])
-        elif choice == '5':
-            try:
-                y = int(input("Год (например 2024 или 2025): ").strip())
-                m_in = input("Месяцы через запятую (1-12) или Enter — все: ").strip()
-                months = [int(x.strip()) for x in m_in.split(",")] if m_in else None
-                t_in = input("Тип такси (yellow/green/fhv/fhvhv) или Enter — все: ").strip().lower()
-                taxi_types = [t_in] if t_in and t_in in TAXI_TYPES else None
-                downloader.download_year(y, months=months, taxi_types=taxi_types)
-            except ValueError as e:
-                print(f"❌ Неверный ввод: {e}")
-        elif choice == '6':
-            downloader.list_downloaded_files()
-        elif choice == '7':
-            print("\n👋 До свидания!")
-            break
+    mode = DOWNLOAD_CONFIG.get('type', 1)
+    years = get_config_years()
+    months = DOWNLOAD_CONFIG.get('months', None)
+    taxi_types = DOWNLOAD_CONFIG.get('taxi_types', None)
+
+    print("\n" + "=" * 50)
+    print("NYC TAXI DATA DOWNLOADER → MinIO (S3 AS IS)")
+    print("=" * 50)
+    print(f"Режим работы (type): {mode}")
+    print(f"Год(а) (year): {years}")
+    print(f"Месяцы (months): {months if months else 'Все'}")
+    print(f"Типы такси (taxi_types): {taxi_types if taxi_types else 'Все'}")
+    print("=" * 50)
+
+    if mode == 1:
+        logger.info("Режим 1: Загрузка файлов за указанный диапазон дат")
+        result = downloader.download_year()
+        logger.info("Загрузка завершена.")
+    elif mode == 2:
+        logger.info("Режим 2: Проверка доступности файлов за указанный диапазон дат")
+        available = check_data_availability()
+        if available:
+            print(f"Доступно {len(available)} файлов для скачивания.")
         else:
-            print("❌ Неверный выбор, попробуйте снова")
+            print("Нет доступных файлов для указанного диапазона.")
+    else:
+        logger.error("❌ Неизвестное значение type в DOWNLOAD_CONFIG. Поддерживаются только 1 и 2.")
+
+    # Вспомогательная опция: показать файлы в bucket
+    if DOWNLOAD_CONFIG.get('list_downloaded_files', False):
+        downloader.list_downloaded_files()
 
 if __name__ == "__main__":
-    print("""
-    ╔══════════════════════════════════════════╗
-    ║  NYC TAXI DATA DOWNLOADER → MinIO        ║
-    ║  Загрузка в S3 AS IS (2024/2025)         ║
-    ╚══════════════════════════════════════════╝
+    print(f"""
+    {"=" * 50   }
+    NYC TAXI DATA DOWNLOADER → MinIO        
+    Загрузка в S3 AS IS {DOWNLOAD_CONFIG.get('year')}        
+ {"=" * 50   }
     """)
-    available_2025 = check_data_availability(2025)
-    if available_2025:
-        print(f"\n🎉 Найдено {len(available_2025)} доступных файлов за 2025 год")
-        interactive_menu()
-    else:
-        print("\n⚠️ Данные за 2025 год пока не доступны.")
-        available_2024 = check_data_availability(2024, test_months=[1], test_types=['yellow'])
-        if available_2024:
-            print("Данные за 2024 доступны. Откройте меню и выберите пункт 4 для загрузки >1 ГБ.")
-            interactive_menu()
-        else:
-            print("💡 Проверьте сеть или попробуйте позже.")
+    run_from_config()

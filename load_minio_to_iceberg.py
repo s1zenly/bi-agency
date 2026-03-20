@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
 """
 Загрузка данных NYC Taxi из MinIO (S3) в таблицу Apache Iceberg.
-Запуск: ./load_minio_to_iceberg.sh  или  spark-submit ... load_minio_to_iceberg.py
 """
 import os
 import sys
-
-# Минимальная проверка: Spark должен быть передан извне (spark-submit)
-if "pyspark" not in sys.modules and "py4j" not in sys.modules:
-    from pyspark.sql import SparkSession
-else:
-    from pyspark.sql import SparkSession
+from pyspark.sql import SparkSession
 
 def main():
     minio_endpoint = os.environ.get("MINIO_ENDPOINT", "http://localhost:9000")
@@ -52,10 +46,10 @@ def main():
     spark = builder.getOrCreate()
 
     # Путь к parquet в MinIO: raw/yellow/year=2025/month=...
-    base_path = f"s3a://{bucket}/raw/yellow/"
+    base_path = f"s3a://{bucket}/raw/"
     print(f"Чтение Parquet из {base_path}")
 
-    df = spark.read.parquet(base_path)
+    df = spark.read.option("recursiveFileLookup", "true").parquet(base_path)
     total = df.count()
     print(f"Прочитано строк: {total}")
 
@@ -66,9 +60,9 @@ def main():
 
     # Создаём namespace и таблицу в Iceberg (каталог nyc пишет в warehouse в том же bucket)
     spark.sql("CREATE NAMESPACE IF NOT EXISTS nyc.taxi")
-    spark.sql("DROP TABLE IF EXISTS nyc.taxi.yellow_trips_all")
-    df.writeTo("nyc.taxi.yellow_trips_all").using("iceberg").create()
-    print("Таблица nyc.taxi.yellow_trips_all создана в Iceberg.")
+    spark.sql("DROP TABLE IF EXISTS nyc.taxi.trips_all_v3")
+    df.writeTo("nyc.taxi.trips_all_v3").using("iceberg").create()
+    print("Таблица nyc.taxi.trips_all_v3 создана в Iceberg.")
 
     spark.stop()
 
